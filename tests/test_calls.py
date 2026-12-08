@@ -183,10 +183,10 @@ def test_gaffy_view_between(pkg):
     res = compare(Options(path="src"))
     assert len(res.gaffy.seeds) == 2
     view = json.loads(res.gaffy.text)["view"]
-    assert view["between"] is True and view["arrange"] == "grow" and view["depth"] == 1000
+    assert view["between"] is True and view["pinPaths"] is True and view["arrange"] == "grow" and view["depth"] == 1000
     assert "call paths between the 2 changed definitions, any number of calls" in res.markdown
     wide = json.loads(compare(Options(path="src", graph_depth=3, between=False)).gaffy.text)["view"]
-    assert "between" not in wide and wide["depth"] == 3
+    assert "between" not in wide and "pinPaths" not in wide and wide["depth"] == 3
 
 
 def test_gaffy_seeds_every_parsed_language(pkg):

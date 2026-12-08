@@ -17,7 +17,7 @@ Requires Python >= 3.9 and git. Python parsed by running interpreter: newer synt
 
 ```bash
 giddy   # Defaults: diff HEAD vs its parent, all files, under '.' cwd, write to:
-        # git_root/.giddy/`<branch>_<commitindex>_<previndex>_<folder>_<filters>.md`
+        # git_root/.baggy/giddy/`<branch>_<commitindex>_<previndex>_<folder>_<filters>.md`
 giddy -10 HEAD  # 2 entries: HEAD vs 10 commits back
         # -<int> | ~<int>   Nth ancestor
 giddy S # one commit entry for (S | U) compares to HEAD
@@ -34,13 +34,14 @@ giddy a1b2c3 -e py,rs   # commit a1b2c3 vs parent, .py and .rs files
         # SHA-1             commit by SHA-1 hash against parent
         # -e | --ext        filter by extension ( default 'all')
     giidy -e py,rs      # only python and rust
-    giddy -e all        # every file
+    giddy -e all        # files and .md fences for every supported language
+    giddy -e css,json   # line diff for types without parser
 
 # Ouptut control
 giddy 1 --stdout    # commit 1 vs commit 0
                     # --stdout  # print only
 giddy -o `<path>.md`
-        # -o | --out    overrides default dir [git root/.giddy/] and .md file
+        # -o | --out    overrides default dir [git root/.baggy/giddy/] and .md file
 giddy -C 5          # show 5 context lines on non-Python files (default: 3)
         # -C | --context
 giddy --open 10     # fold output on functions > 10 lines (default: 40)
@@ -48,7 +49,9 @@ giddy --open 10     # fold output on functions > 10 lines (default: 40)
 # Call graph (gaffy view, Python definitions)
 giddy -n                     # omit the call graph section
         # -n | --no-call
-giddy 0214 -s scripts docs   # caller folders for giddy's own call trees (callgraph.py; not in the report now)
+giddy --graph-depth 3        # call levles levels up to gaffy.maxNodes
+giddy --no-between           # ignore parsing calls between functions.
+giddy 0214 -s scripts docs   # own call trees (callgraph.py; not part of current eport )
         # -s | --scripts        nargs+
 ```
 
@@ -66,7 +69,7 @@ hash, partial hash, branch, tag, HEAD~<int> # processed with git rev-parse
 
 ## Outputs
 
-Default output_dir: `<git project root>/.giddy/`. Can be overridden `-o <path>/<name>`
+Default output_dir: `<git project root>/.baggy/giddy/`; gaffy views in `<git project root>/.baggy/gaffy/`. Can be overridden `-o <path>/<name>`
 
 <samp>
 Writes 2 documents per call (1. commit table update, 2. filtered git diff with a call graph link), plus the gaffy view.
@@ -108,8 +111,8 @@ def func():
 
 ### 2.1 call graph
 
-The report's "Call graph" section links a gaffy view, `<repo>/.gaffy/views/giddy_<report>.gaffy`, seeded with every added or modified Python function and class: one caller level and one callee level each, from the language server of the working tree. giddy opens the view in VS Code (`code -r`; command line from `$GIDDY_CODE`, default `code`); gaffy resolves the seeds, builds the graph and saves it (`"save": true`). A commit comparison keeps an existing view; a working-tree or staged comparison rewrites it. Without gaffy (`code --list-extensions` lacks `xvdp.gaffy`), the section says to search the VS Code Marketplace for gaffy and links https://github.com/xvdp/gaffy.
-
+A "Call graph" section linked to gaffy view (VS Code extension, https://github.com/xvdp/gaffy), 
+<repo root>/.baggy/gaffy/giddy_<report>.gaffy, when extension found. 
 giddy's own call trees (`giddy/callgraph.py`, `call_stack()` below) stay available; `compare()` no longer appends them. Their earlier report form:
 
 <details open>
@@ -140,11 +143,12 @@ javascript  js jsx mjs cjs  func, methods , arrow func., class
 glsl        glsl vert frag comp geom tesc tese mesh task rgen rchit rmiss ...
                             func, struct
 julia       jl              funct|macro, short form f(x) = ..., struct
-
+markdown    md markdown     code fences for supported languages
 mod: `module`: stm: `statements`,op: `operators`.
 ```
 ```
-Other ext:  line diff with `-C` context lines.
+Other ext:  only when listed with -e: line diff with `-C` context lines.
+Fragments:  a .md fence that does not parse alone (`...`, `>>>`): line diff of its non-blank lines.
 Overloads:  keyed with parameter list, e.g. `spacing(g::Grid, i)`.
 Non-python: share tokenizer and brace|end matcher in ./giddy/lang/; no dependencies.
 Directives  #if | #elif | #else`:  followed along the first branch, include tokens in other.

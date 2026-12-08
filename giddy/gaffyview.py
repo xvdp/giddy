@@ -1,9 +1,7 @@
-"""gaffy call graph of a report: a VS Code view file seeded with the report's changed definitions.
+"""gaffy report call graph in VS Code seeded with the report's changed definitions.
 
-gaffy (VS Code extension, https://github.com/xvdp/gaffy) resolves the seeds by name when the view opens, builds the
-graph from the language servers of the working tree, and saves the view (`"save": true`). Seeds: `<repository
-path>#<qualified name>` of the added and modified functions and classes in parsed source files (markdown fences
-excluded). View: `<repo>/.baggy/gaffy/giddy_<report>.gaffy`, beside giddy's reports in `<repo>/.baggy/giddy/`.
+gaffy (VS Code extension, https://github.com/xvdp/gaffy) resolves seeds by name, builds working tree
+and saves view to `<repo>/.baggy/gaffy/giddy_<report>.gaffy`, beside giddy's reports.
 """
 from __future__ import annotations
 
@@ -37,7 +35,7 @@ def code_cli() -> str | None:
 
 
 def installed() -> bool | None:
-    """Whether `code --list-extensions` lists gaffy; None when the command line is missing or fails."""
+    """Is gaffy installed? : `code --list-extensions`"""
     exe = code_cli()
     if not exe:
         return None
@@ -51,15 +49,14 @@ def installed() -> bool | None:
 
 
 def qualified(key: str) -> str | None:
-    """gaffy qualified name of a unit key: parameter list (C++ overloads) and `#n` (repeated name) dropped, `::`
-    written `.`; None for operators (no name a language server's symbols spell)."""
+    """gaffy unit key name syntax: '.' in place of C++ '::', dropping namespace repeats"""
     name = re.sub(r"\(.*$", "", key).split("#")[0].replace("::", ".")
     return None if not name or "operator" in name.rsplit(".", 1)[-1] else name
 
 
 def seeds(files) -> list[str]:
-    """`<repository path>#<qualified name>` of the added and modified functions and classes of parsed source files;
-    interfaces, structs and markdown fences excluded."""
+    """`<repo path>#<qualified name>` of added and mod functions and classes in parsed source;
+    excludes interfaces, structs and markdown fences."""
     out: list[str] = []
     for fc in files:
         if fc.status == "D" or not fc.full_code or fc.path.rsplit(".", 1)[-1].lower() in MARKDOWN:
@@ -80,17 +77,20 @@ def seeds(files) -> list[str]:
 NO_LIMIT = 1000                 # gaffy view depth read as "every level": gaffy.maxNodes bounds the data
 
 
-def view(repo_root: Path, report: Path, meta: dict, files, depth: int = 0, between: bool = True) -> GaffyView | None:
-    """View in gaffy's Expand mode (`>>`, one layer at a time) around the changed definitions; None without one.
-    gaffy asks the language server for callers and calls from the seeds `depth` levels deep (0: until
-    gaffy.maxNodes). `between` (two or more seeds): drawn are the call paths between changed definitions, any
-    number of calls; unchecking Options > Seeds > Only paths between seeds keeps them and opens nothing else."""
+def view(repo_root: Path,
+         report: Path,
+         meta: dict,
+         files, depth:
+         int = 0,
+         between: bool = True) -> GaffyView | None:
+    """gaffy view around changed definitions."""
     s = seeds(files)
     if not s:
         return None
     spec = {"seeds": s, "arrange": "grow", "direction": "both", "depth": depth if depth > 0 else NO_LIMIT, "save": True}
     if between and len(s) > 1:
         spec["between"] = True
+        spec["pinPaths"] = True
     doc = {"gaffy": 1, "name": f"giddy {meta['new']['label']} <- {meta['old']['label']}", "view": spec}
     path = repo_root / VIEW_DIR / f"giddy_{report.stem}.gaffy"
     fresh = meta["new"]["kind"] in ("worktree", "index")
@@ -102,15 +102,15 @@ def _heading() -> list[str]:
 
 
 def section(v: GaffyView, outdir: Path) -> str:
-    """Report section (last in the report): link to the view, its seeds, where to get gaffy when VS Code lacks it."""
+    """Report section: link to view, seeds; gaffy repo if not installed."""
     link = Path(os.path.relpath(v.path, outdir)).as_posix()
     spec = json.loads(v.text)["view"]
     d = spec["depth"]
     data = ("every level gaffy.maxNodes allows" if d >= NO_LIMIT
             else f"{d} caller and callee level{'s' if d != 1 else ''}")
-    what = (f"call paths between the {len(v.seeds)} changed definitions, any number of calls, in the graph data "
-            f"({data} from the seeds); Expand mode `>>`" if spec.get("between")
-            else f"the {len(v.seeds)} changed definitions in Expand mode `>>` (graph data: {data})")
+    what = (f"call paths between the {len(v.seeds)} changed definitions "
+            f"({data} from seeds) " if spec.get("between")
+            else f"the {len(v.seeds)} changed definitions (graph data: {data})")
     lines = _heading() + [f"[{v.path.name}]({link}): gaffy view, {what}; built from the working tree when it opens in "
                           "VS Code, then saved.", ""]
     if not v.installed:
@@ -127,8 +127,7 @@ def no_view() -> str:
 
 
 def save(v: GaffyView) -> bool:
-    """Writes the view (keeps an existing one of a commit comparison) and opens it in VS Code when gaffy is
-    installed, so gaffy builds and saves it. Returns whether VS Code was asked to open it."""
+    """Write and open view in VSCode if gaffy installed."""
     if v.fresh or not v.path.exists():
         v.path.parent.mkdir(parents=True, exist_ok=True)
         v.path.write_text(v.text, encoding="utf-8")

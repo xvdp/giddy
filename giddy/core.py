@@ -28,11 +28,11 @@ class Options:
     code_only: bool = True
     context: int = 3
     untracked: bool = False
-    open_max: int = 40                  # folds with at most this many body lines render open
+    open_max: int = 40                  # folds with sections exceeding
     out: str | None = None              # output directory or .md file; None => $GIDDY_DIR or <root>/.baggy/giddy
-    calls: bool = True                  # append the call graph section: a gaffy view of the changed definitions
-    graph_depth: int = 0                # levels gaffy asks around the seeds; 0: until gaffy.maxNodes
-    between: bool = True                # gaffy view draws the calls between changed definitions (two or more)
+    calls: bool = True                  # append the call graph section
+    graph_depth: int = 0                # gaffy caller levels
+    between: bool = True                # trace calls betweeen seeds
     scripts: tuple[str, ...] = ()       # extra caller folders: .py files, ```python fences in .md files
 
 
@@ -45,8 +45,8 @@ class Result:
     repo: Repo | None = None
     report: Path | None = None
     index: Path | None = None
-    gaffy: gaffyview.GaffyView | None = None   # call graph view, written and opened with the report
-    opened: bool = False                # VS Code asked to open the view (gaffy builds and saves it)
+    gaffy: gaffyview.GaffyView | None = None    # include gaffy call graph
+    opened: bool = False                # open gaffy view in VS Code
 
 
 def _pathspec(repo: Repo, path: str) -> str:
@@ -95,7 +95,7 @@ def compare(opts: Options) -> Result:
     calls = ""
     gaffy = None
     if opts.calls and files:
-        # giddy's own call trees, replaced by a gaffy view (one level up and one down per changed definition):
+        # giddy's call trees, replaced by a gaffy view
         # scope = (str(repo.root / pathspec),)
         # calls = report_section(repo, meta["new"], files, scope, tuple(opts.scripts), outdir)
         gaffy = gaffyview.view(repo.root, report, meta, files, max(0, opts.graph_depth), opts.between)
