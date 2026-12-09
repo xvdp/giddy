@@ -46,12 +46,12 @@ giddy -C 5          # show 5 context lines on non-Python files (default: 3)
         # -C | --context
 giddy --open 10     # fold output on functions > 10 lines (default: 40)
 
-# Call graph (gaffy view, Python definitions)
-giddy -n                     # omit the call graph section
+# Call trees (gaffy, VS Code extension), any commit
+giddy -n                     # omit the call trees section
         # -n | --no-call
-giddy --graph-depth 3        # call levles levels up to gaffy.maxNodes
-giddy --no-between           # ignore parsing calls between functions.
-giddy 0214 -s scripts docs   # own call trees (callgraph.py; not part of current eport )
+giddy --graph-depth 3        # 3 caller levels (default 0: every level up to gaffy.maxNodes)
+giddy --wait 600             # gaffy answer wait in seconds (default: 300)
+giddy 0214 -s scripts docs   # own call trees (callgraph.py; not part of current report)
         # -s | --scripts        nargs+
 ```
 
@@ -69,10 +69,10 @@ hash, partial hash, branch, tag, HEAD~<int> # processed with git rev-parse
 
 ## Outputs
 
-Default output_dir: `<git project root>/.baggy/giddy/`; gaffy views in `<git project root>/.baggy/gaffy/`. Can be overridden `-o <path>/<name>`
+Default output_dir: `<git project root>/.baggy/giddy/`. Can be overridden `-o <path>/<name>`
 
 <samp>
-Writes 2 documents per call (1. commit table update, 2. filtered git diff with a call graph link), plus the gaffy view.
+Writes 2 documents per call (1. commit table update, 2. filtered git diff with call trees).
 
 
 ### 1. commit table
@@ -111,8 +111,26 @@ def func():
 
 ### 2.1 call graph
 
-A "Call graph" section linked to gaffy view (VS Code extension, https://github.com/xvdp/gaffy), 
-<repo root>/.baggy/gaffy/giddy_<report>.gaffy, when extension found. 
+"Call graph" section: gaffy call trees (VS Code extension, https://github.com/xvdp/gaffy) of the newer side of the comparison, embedded as `<pre>` blocks. No `.gaffy` files.
+
+- Sets: changed functions and classes joined by call paths. A changed function without a call path to another one forms a set of one. Shared callers join nothing.
+- Tree: set members in bold, every caller above them. Changed functions without callers: one line, no tree.
+- Layout: grouped by module or class within a page (100 columns); else ungrouped; else stacked (callers indented under each function, `↑` drawn above, `↻` call loop).
+- Snapshot: files on disk read in place (`U`, or a commit or staging area equal to them). Other commits and the staging area: temporary git worktree in `<repo root>/.baggy/worktrees/`, opened in a new VS Code window, removed after the answer. Trees locked to that commit.
+- Request: `<root>/.baggy/gaffy/requests/<id>.json`, answered by a VS Code window holding `<root>`. No answer within 3 s: giddy runs `code <root>`. Wait: `--wait` seconds.
+
+Stacked tree:
+
+<pre>
+<b>foo.plenoptic_goo.do()</b>
+├── <b>foo.plenoptic_goo.doobie()</b>
+│   └── <b>foo.plenoptic_goo.scoobie()</b>
+│       ├── aloo.gobi.patata()
+│       └── tests/test_goo.test_scoobie()
+└── hula.baloo.Baloo.treatments()
+    └── <b>foo.plenoptic_goo.scoobie()</b> ↑
+</pre>
+
 giddy's own call trees (`giddy/callgraph.py`, `call_stack()` below) stay available; `compare()` no longer appends them. Their earlier report form:
 
 <details open>
