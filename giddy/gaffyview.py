@@ -1,7 +1,11 @@
-"""gaffy report call graph in VS Code seeded with the report's changed definitions.
+"""gaffy call trees of a report's changed definitions.
 
-gaffy (VS Code extension, https://github.com/xvdp/gaffy) resolves seeds by name, builds working tree
-and saves view to `<repo>/.baggy/gaffy/giddy_<report>.gaffy`, beside giddy's reports.
+gaffy (VS Code extension, https://github.com/xvdp/gaffy) answers request `<root>/.baggy/gaffy/requests/<id>.json`.
+Answer: one call tree per component of seeds joined by call paths. Tree content: component seeds and every caller.
+Snapshot: new side of the comparison. Root for files on disk: repository folder.
+Root for a past commit or the staging area: temporary git worktree in `<repo>/.baggy/worktrees/`.
+Worktree window: new VS Code window, closed after the answer. Worktree removal: after the answer.
+Report: embedded tree markdown. Request and answer files: deleted after embedding.
 """
 from __future__ import annotations
 
@@ -10,24 +14,42 @@ import os
 import re
 import shutil
 import subprocess
-from dataclasses import dataclass
+import sys
+import time
+from dataclasses import dataclass, field
 from pathlib import Path
 
+from .git import GiddyError, Repo
 from .lang import MARKDOWN
+from .snapshots import Snapshot
 
 EXTENSION = "xvdp.gaffy"
 GITHUB = "https://github.com/xvdp/gaffy"
 ENV_CODE = "GIDDY_CODE"         # VS Code command line, default `code`
-VIEW_DIR = Path(".baggy") / "gaffy"
+REQUESTS = Path(".baggy") / "gaffy" / "requests"
+WORKTREES = Path(".baggy") / "worktrees"
+PAGE = 100                      # page columns: gaffy draws wider grouped trees ungrouped
+CLAIM_S = 3.0                   # claim wait of an open VS Code window
+OPEN_S = 90.0                   # claim wait of a new VS Code window
+WAIT_S = 300.0                  # answer wait
+POLL_S = 0.2
+STALE_S = 3600.0                # age of request files removed as stale
+TREE_MD = re.compile(r"tree-\d{1,4}\.md")
 
 
 @dataclass
-class GaffyView:
-    path: Path                  # <repo>/.baggy/gaffy/giddy_<report stem>.gaffy
-    text: str                   # view document (JSON)
+class Trees:
     seeds: list[str]
-    installed: bool | None      # gaffy listed by VS Code; None: no VS Code command line
-    fresh: bool                 # snapshot of the working tree or index: rewrite an existing view
+    root: Path                  # folder gaffy reads
+    temporary: bool             # root: temporary worktree
+    source: str                 # report text for root
+    status: str = "answered"    # answered | no-cli | not-installed | unclaimed | timeout | error
+    error: str = ""
+    trees: list[dict] = field(default_factory=list)     # manifest entries; "text": tree markdown
+    missing: list[str] = field(default_factory=list)
+    unresolved: int = 0
+    capped: int = 0
+    seconds: float = 0.0
 
 
 def code_cli() -> str | None:
@@ -74,68 +96,209 @@ def seeds(files) -> list[str]:
     return out
 
 
-NO_LIMIT = 1000                 # gaffy view depth read as "every level": gaffy.maxNodes bounds the data
+# -- snapshot folder --------------------------------------------------------------------------------
+
+def checkout(repo: Repo, snap: Snapshot) -> tuple[Path, bool, str]:
+    """Returns snapshot folder, temporary flag and report text.
+    Repository folder for files on disk and matching snapshots. Temporary worktree for other snapshots."""
+    if snap.kind == "worktree":
+        return repo.root, False, "files on disk"
+    if snap.kind == "index" and repo.ok("diff", "--quiet"):
+        return repo.root, False, "files on disk, equal to the staging area"
+    if snap.kind == "commit" and snap.sha == repo.head and not repo.text("status", "--porcelain", "--untracked-files=no"):
+        return repo.root, False, "files on disk, equal to HEAD"
+    if snap.kind not in ("commit", "index"):
+        raise GiddyError(f"no files to read for snapshot {snap.label}")
+    name = "S" if snap.kind == "index" else snap.commit[:12]
+    path = repo.root / WORKTREES / f"{name}-{os.getpid()}"
+    shutil.rmtree(path, ignore_errors=True)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    repo.git("worktree", "add", "--detach", "--force", str(path), snap.sha or "HEAD")
+    if snap.kind == "index":
+        repo.git(f"--work-tree={path}", "checkout-index", "--all", "--force")
+        gone = repo.git("diff", "--cached", "--name-only", "-z", "--diff-filter=D")
+        for p in (os.fsdecode(x) for x in gone.split(b"\x00") if x):
+            (path / p).unlink(missing_ok=True)
+        return path, True, "staging area, temporary worktree"
+    return path, True, f"commit `{snap.commit[:7]}`, temporary worktree"
 
 
-def view(repo_root: Path,
-         report: Path,
-         meta: dict,
-         files, depth:
-         int = 0,
-         between: bool = True) -> GaffyView | None:
-    """gaffy view around changed definitions."""
+def remove(repo: Repo, path: Path) -> None:
+    """Deletes temporary worktree."""
+    if not repo.ok("worktree", "remove", "--force", str(path)):
+        shutil.rmtree(path, ignore_errors=True)
+        repo.ok("worktree", "prune")
+
+
+# -- request and answer -----------------------------------------------------------------------------
+
+def _stale(folder: Path) -> None:
+    """Deletes giddy request files older than STALE_S."""
+    if not folder.is_dir():
+        return
+    now = time.time()
+    for p in folder.glob("giddy-*"):
+        try:
+            if now - p.stat().st_mtime > STALE_S:
+                shutil.rmtree(p) if p.is_dir() else p.unlink()
+        except OSError:
+            pass
+
+
+def request(root: Path, rid: str, seeds_: list[str], depth: int, links: Path, link_root: Path, title: str,
+            exact: bool) -> Path:
+    """Returns path of written request file."""
+    folder = root / REQUESTS
+    folder.mkdir(parents=True, exist_ok=True)
+    _stale(folder)
+    doc = {"gaffy": 1, "root": str(root), "exact": exact, "close": exact,
+           "trees": {"seeds": seeds_, "depth": depth, "width": PAGE, "links": str(links), "linkRoot": str(link_root),
+                     "title": title}}
+    path = folder / f"{rid}.json"
+    tmp = folder / f"{rid}.tmp"
+    tmp.write_text(json.dumps(doc, indent=1) + "\n", encoding="utf-8")
+    tmp.replace(path)
+    return path
+
+
+def _launch(exe: str, root: Path, new_window: bool) -> bool:
+    try:
+        subprocess.Popen([exe, *(["-n"] if new_window else []), str(root)],
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError:
+        return False
+    return True
+
+
+def answer(req: Path, root: Path, new_window: bool, wait: float) -> tuple[str, dict | None]:
+    """Returns status and manifest of gaffy answer. Opens VS Code on root for an unclaimed request."""
+    rid = req.stem
+    claimed = req.with_name(f"{rid}.claimed")
+    manifest = req.with_name(f"{rid}.out") / "trees.json"
+    start = time.monotonic()
+    claim_by = start + CLAIM_S
+    launched = False
+    if new_window:
+        claim_by = start      # no window holds a new worktree
+    print(f"giddy: gaffy call trees: waiting for VS Code, at most {wait:.0f} s", file=sys.stderr)
+    while True:
+        if manifest.exists():
+            try:
+                return "answered", json.loads(manifest.read_text(encoding="utf-8"))
+            except (OSError, ValueError) as err:
+                return "error", {"error": f"unreadable answer: {err}"}
+        now = time.monotonic()
+        if now - start > wait:
+            return "timeout", None
+        if req.exists() and not claimed.exists() and now >= claim_by:
+            if launched:
+                return "unclaimed", None
+            exe = code_cli()
+            if not exe:
+                return "no-cli", None
+            if installed() is False:
+                return "not-installed", None
+            if not _launch(exe, root, new_window):
+                return "no-cli", None
+            launched = True
+            claim_by = time.monotonic() + OPEN_S
+        time.sleep(POLL_S)
+
+
+def _clear(req: Path) -> None:
+    rid = req.stem
+    for p in (req, req.with_name(f"{rid}.claimed"), req.with_name(f"{rid}.tmp")):
+        p.unlink(missing_ok=True)
+    shutil.rmtree(req.with_name(f"{rid}.out"), ignore_errors=True)
+
+
+def build(repo: Repo, snap: Snapshot, meta: dict, files, outdir: Path, depth: int = 0,
+          wait: float = WAIT_S) -> Trees | None:
+    """Returns call trees of changed definitions on the new side. None without seeds."""
     s = seeds(files)
     if not s:
         return None
-    spec = {"seeds": s, "arrange": "grow", "direction": "both", "depth": depth if depth > 0 else NO_LIMIT, "save": True}
-    if between and len(s) > 1:
-        spec["between"] = True
-        spec["pinPaths"] = True
-    doc = {"gaffy": 1, "name": f"giddy {meta['new']['label']} <- {meta['old']['label']}", "view": spec}
-    path = repo_root / VIEW_DIR / f"giddy_{report.stem}.gaffy"
-    fresh = meta["new"]["kind"] in ("worktree", "index")
-    return GaffyView(path, json.dumps(doc, indent=1) + "\n", s, installed(), fresh)
+    start = time.monotonic()
+    root, temporary, source = checkout(repo, snap)
+    t = Trees(s, root, temporary, source)
+    rid = f"giddy-{os.getpid()}-{int(time.time() * 1000)}"
+    req = None
+    try:
+        title = f"giddy {meta['new']['label']} <- {meta['old']['label']}"
+        req = request(root, rid, s, depth, outdir, repo.root, title, temporary)
+        t.status, m = answer(req, root, temporary, wait)
+        if m and m.get("error"):
+            t.status, t.error = "error", str(m["error"])
+        elif m:
+            out = req.with_name(f"{rid}.out")
+            for tree in m.get("trees", []):
+                md = str(tree.get("md", ""))
+                text = (out / md).read_text(encoding="utf-8") if TREE_MD.fullmatch(md) else ""
+                t.trees.append({**tree, "text": text})
+            t.missing = [str(x) for x in m.get("missing", [])]
+            t.unresolved, t.capped = int(m.get("unresolved", 0)), int(m.get("capped", 0))
+    except OSError as err:
+        t.status, t.error = "error", str(err)
+    finally:
+        if req is not None:
+            _clear(req)
+        if temporary:
+            remove(repo, root)
+    t.seconds = time.monotonic() - start
+    return t
 
+
+# -- report section ---------------------------------------------------------------------------------
 
 def _heading() -> list[str]:
     return ['<a id="calls" name="calls"></a>', "", "## Call graph", ""]
 
 
-def section(v: GaffyView, outdir: Path) -> str:
-    """Report section: link to view, seeds; gaffy repo if not installed."""
-    link = Path(os.path.relpath(v.path, outdir)).as_posix()
-    spec = json.loads(v.text)["view"]
-    d = spec["depth"]
-    data = ("every level gaffy.maxNodes allows" if d >= NO_LIMIT
-            else f"{d} caller and callee level{'s' if d != 1 else ''}")
-    what = (f"call paths between the {len(v.seeds)} changed definitions "
-            f"({data} from seeds) " if spec.get("between")
-            else f"the {len(v.seeds)} changed definitions (graph data: {data})")
-    lines = _heading() + [f"[{v.path.name}]({link}): gaffy view, {what}; built from the working tree when it opens in "
-                          "VS Code, then saved.", ""]
-    if not v.installed:
-        why = ("gaffy not checked: VS Code's command line `code` is missing or failed" if v.installed is None
-               else "gaffy is not installed in VS Code")
-        lines += [f"{why}: search the VS Code Marketplace for **gaffy** (publisher xvdp), or see {GITHUB}.", ""]
-    lines += ["Seeds: " + ", ".join(f"`{x}`" for x in v.seeds)]
+REASON = {
+    "no-cli": "VS Code command line `code` missing ($GIDDY_CODE)",
+    "not-installed": "gaffy not installed in VS Code",
+    "unclaimed": "no VS Code window took the request",
+    "timeout": "no answer in time (--wait)",
+    "error": "gaffy error",
+}
+
+
+LAYOUT = {
+    "ungrouped": ", ungrouped: grouped drawing wider than a page",
+    "stacked": ", stacked: drawing wider than a page. Callers indented under each function. "
+               "↑: drawn above. ↻: call loop",
+}
+
+
+def section(t: Trees | None) -> str:
+    """Returns report section: call trees, else reason and seeds."""
+    if t is None:
+        return "\n".join(_heading() + ["No call trees: no added or modified functions or classes in parsed source files."])
+    lines = _heading()
+    if t.status != "answered":
+        why = REASON.get(t.status, t.status) + (f": {t.error}" if t.error else "")
+        lines += [f"No call trees: {why}."]
+        if t.status in ("no-cli", "not-installed"):
+            lines += ["", f"gaffy: VS Code Marketplace, publisher xvdp, or {GITHUB}."]
+        lines += ["", "Seeds: " + ", ".join(f"`{x}`" for x in t.seeds)]
+        return "\n".join(lines)
+    drawn = [x for x in t.trees if x.get("functions", 0) > 1]
+    alone = [n for x in t.trees if x.get("functions", 0) <= 1 for n in x.get("names", [])]
+    n = len(drawn)
+    lines += [f"{n} call tree{'s' if n != 1 else ''} of {len(t.seeds)} changed definitions. "
+              f"Tree: changed definitions joined by call paths with every caller. Source: {t.source}. "
+              f"Bold: changed definitions."]
+    if alone:
+        lines += ["", "Without callers: " + ", ".join(f"`{x}`" for x in alone)]
+    for i, tree in enumerate(drawn, 1):
+        names = ", ".join(f"`{x}`" for x in tree.get("names", []))
+        k = tree.get("functions", 0)
+        note = f"{k} function{'s' if k != 1 else ''}" + LAYOUT.get(tree.get("layout", ""), "")
+        lines += ["", f"### {i}. {names}", "", note, "", tree["text"].rstrip()]
+    if t.missing:
+        lines += ["", "Seeds unknown to the language server: " + ", ".join(f"`{x}`" for x in t.missing)]
+    if t.unresolved:
+        lines += ["", f"Callers unresolved: {t.unresolved} definitions without a language-server answer."]
+    if t.capped:
+        lines += ["", "Callers cut at gaffy.maxNodes."]
     return "\n".join(lines)
-
-
-def no_view() -> str:
-    """Report section when no definition qualifies as a seed."""
-    return "\n".join(_heading() + ["No gaffy view: no added or modified functions or classes in parsed source files."])
-
-
-def save(v: GaffyView) -> bool:
-    """Write and open view in VSCode if gaffy installed."""
-    if v.fresh or not v.path.exists():
-        v.path.parent.mkdir(parents=True, exist_ok=True)
-        v.path.write_text(v.text, encoding="utf-8")
-    exe = code_cli()
-    if not v.installed or not exe:
-        return False
-    try:
-        subprocess.Popen([exe, "-r", str(v.path)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    except OSError:
-        return False
-    return True

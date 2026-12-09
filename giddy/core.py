@@ -31,8 +31,8 @@ class Options:
     open_max: int = 40                  # folds with sections exceeding
     out: str | None = None              # output directory or .md file; None => $GIDDY_DIR or <root>/.baggy/giddy
     calls: bool = True                  # append the call graph section
-    graph_depth: int = 0                # gaffy caller levels
-    between: bool = True                # trace calls betweeen seeds
+    graph_depth: int = 0                # gaffy caller levels; 0: every level
+    wait: float = gaffyview.WAIT_S      # seconds for gaffy call trees
     scripts: tuple[str, ...] = ()       # extra caller folders: .py files, ```python fences in .md files
 
 
@@ -45,8 +45,7 @@ class Result:
     repo: Repo | None = None
     report: Path | None = None
     index: Path | None = None
-    gaffy: gaffyview.GaffyView | None = None    # include gaffy call graph
-    opened: bool = False                # open gaffy view in VS Code
+    trees: gaffyview.Trees | None = None        # gaffy call trees
 
 
 def _pathspec(repo: Repo, path: str) -> str:
@@ -93,15 +92,13 @@ def compare(opts: Options) -> Result:
     outdir, explicit = output_target(repo, opts.out)
     report = outdir / (explicit or report_name(meta))
     calls = ""
-    gaffy = None
+    trees = None
     if opts.calls and files:
-        # giddy's call trees, replaced by a gaffy view
-        # scope = (str(repo.root / pathspec),)
-        # calls = report_section(repo, meta["new"], files, scope, tuple(opts.scripts), outdir)
-        gaffy = gaffyview.view(repo.root, report, meta, files, max(0, opts.graph_depth), opts.between)
-        calls = gaffyview.section(gaffy, outdir) if gaffy else gaffyview.no_view()
+        # giddy's call trees (callgraph.report_section) replaced by gaffy call trees
+        trees = gaffyview.build(repo, new, meta, files, outdir, max(0, opts.graph_depth), opts.wait)
+        calls = gaffyview.section(trees)
     md = render(meta, files, skipped, repo.root, outdir, opts.open_max, calls)
-    return Result(md, meta, files, skipped, repo, report, gaffy=gaffy)
+    return Result(md, meta, files, skipped, repo, report, trees=trees)
 
 
 def nearest_changes(result: Result) -> dict[str, tuple[Snapshot | None, bool]]:
@@ -129,6 +126,4 @@ def write(result: Result, index: bool = True) -> Result:
     result.report.write_text(result.markdown, encoding="utf-8")
     if index:
         result.index = write_index(result.repo, result.report.parent)
-    if result.gaffy:
-        result.opened = gaffyview.save(result.gaffy)
     return result

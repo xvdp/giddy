@@ -136,57 +136,106 @@ def test_recursion_first_and_external_indent():
                     "        └── ext/s.outer()"]
 
 
-def test_gaffy_view_section(pkg):
+FAKE_GAFFY = """\
+#!{python}
+import json, pathlib, sys
+args = sys.argv[1:]
+if args == ["--list-extensions"]:
+    print("xvdp.gaffy")
+    sys.exit(0)
+with open({log!r}, "a") as f:
+    f.write(" ".join(args) + "\\n")
+root = pathlib.Path(args[-1])
+for req in sorted((root / ".baggy/gaffy/requests").glob("*.json")):
+    doc = json.loads(req.read_text())
+    req.rename(req.with_name(req.stem + ".claimed"))
+    out = req.with_name(req.stem + ".out")
+    out.mkdir()
+    trees = []
+    for i, seed in enumerate(doc["trees"]["seeds"], 1):
+        text = (root / seed.split("#")[0]).read_text()
+        (out / f"tree-{{i}}.md").write_text("<pre>\\n" + seed + "\\n" + text + "</pre>\\n")
+        trees.append({{"seeds": [seed], "names": [seed.split("#")[1]], "functions": 2, "layout": "stacked" if i == 1 else "grouped",
+                      "width": 10, "height": 2, "md": f"tree-{{i}}.md"}})
+    (out / "trees.json").write_text(json.dumps({{"gaffy": 1, "trees": trees, "missing": ["x.py#gone"],
+                                                "unresolved": 0, "capped": 0}}))
+"""
+
+
+@pytest.fixture
+def gaffy(tmp_path, monkeypatch):
+    """Fake VS Code command line: answers requests like gaffy; logs its arguments."""
+    import sys
+    log = tmp_path.parent / f"{tmp_path.name}-code.log"
+    fake = tmp_path.parent / f"{tmp_path.name}-code"
+    fake.write_text(FAKE_GAFFY.format(python=sys.executable, log=str(log)))
+    fake.chmod(0o755)
+    monkeypatch.setenv("GIDDY_CODE", str(fake))
+    return log
+
+
+def _left(pkg):
+    """Request files and worktrees left in the repository."""
+    req = pkg.root / ".baggy" / "gaffy" / "requests"
+    wt = pkg.root / ".baggy" / "worktrees"
+    return sorted(p.name for d in (req, wt) if d.is_dir() for p in d.iterdir())
+
+
+def test_gaffy_trees_section(pkg, gaffy):
     pkg.write("src/pkg/util.py", "def helper(x):\n    return x + 1\n")
     pkg.commit("c1")
     res = compare(Options(path="src"))
-    assert res.gaffy is not None and res.gaffy.seeds == ["src/pkg/util.py#helper"]
-    assert res.gaffy.installed is None                       # no VS Code command line in tests
+    t = res.trees
+    assert t is not None and t.status == "answered" and t.seeds == ["src/pkg/util.py#helper"]
+    assert t.root == pkg.root and not t.temporary and t.source == "files on disk, equal to HEAD"
     md = res.markdown
     assert "[Call graph](#calls)" in md and "## Call graph" in md
-    assert res.report.parent == pkg.root / ".baggy" / "giddy"
-    assert res.gaffy.path == pkg.root / ".baggy" / "gaffy" / f"giddy_{res.report.stem}.gaffy"
-    assert f"]({'../gaffy/giddy_' + res.report.stem}.gaffy)" in md
-    assert md.rstrip().endswith("Seeds: `src/pkg/util.py#helper`")       # last section
-    assert "https://github.com/xvdp/gaffy" in md and "VS Code Marketplace" in md
+    assert "### 1. `helper`" in md and "<pre>\nsrc/pkg/util.py#helper\ndef helper(x):\n    return x + 1\n</pre>" in md
+    assert "Seeds unknown to the language server: `x.py#gone`" in md
+    assert "2 functions, stacked: drawing wider than a page." in md
+    assert gaffy.read_text().split() == [str(pkg.root)]       # no window claimed: VS Code opened on the repository
+    assert _left(pkg) == []
     write(res)
-    import json
-    doc = json.loads(res.gaffy.path.read_text())
-    assert doc["view"] == {"seeds": ["src/pkg/util.py#helper"], "arrange": "grow", "direction": "both",
-                           "depth": 1000, "save": True}
+    assert not list((pkg.root / ".baggy").rglob("*.gaffy"))
 
 
-def test_gaffy_installed_and_opened(pkg, tmp_path, monkeypatch):
-    log = tmp_path / "code.log"
-    fake = tmp_path / "code"
-    fake.write_text(f"#!/bin/sh\necho \"$@\" >> {log}\necho xvdp.gaffy\n")
-    fake.chmod(0o755)
-    monkeypatch.setenv("GIDDY_CODE", str(fake))
+def test_gaffy_trees_past_commit(pkg, gaffy):
+    pkg.write("src/pkg/util.py", "def helper(x):\n    return x + 1\n")
+    pkg.commit("c1")
     pkg.write("src/pkg/util.py", "def helper(x):\n    return x + 2\n")
     pkg.commit("c2")
-    res = compare(Options(path="src"))
-    assert res.gaffy.installed is True and "not installed" not in res.markdown
-    write(res)
-    import time
-    for _ in range(50):
-        if log.exists() and "-r" in log.read_text():
-            break
-        time.sleep(0.05)
-    assert f"-r {res.gaffy.path}" in log.read_text()
+    res = compare(Options(new="-1", path="src"))
+    t = res.trees
+    assert t.status == "answered" and t.temporary and t.source.startswith("commit `")
+    assert "return x + 1" in res.markdown and "return x + 2" not in res.markdown
+    args = gaffy.read_text().split()
+    assert args[0] == "-n" and "/.baggy/worktrees/" in args[1]
+    assert _left(pkg) == [] and len(pkg("worktree", "list").splitlines()) == 1
 
 
-def test_gaffy_view_between(pkg):
+def test_gaffy_trees_staged(pkg, gaffy):
+    pkg.write("src/pkg/util.py", "def helper(x):\n    return x + 7\n")
+    pkg("add", "src/pkg/util.py")
+    pkg("rm", "-q", "src/pkg/app.py")
+    pkg.write("src/pkg/util.py", "def helper(x):\n    return x + 8\n")
+    res = compare(Options(new="S", path="src"))
+    t = res.trees
+    assert t.status == "answered" and t.temporary and t.source == "staging area, temporary worktree"
+    assert "return x + 7" in res.markdown and "return x + 8" not in res.markdown
+    assert _left(pkg) == [] and len(pkg("worktree", "list").splitlines()) == 1
+    unstaged = compare(Options(new="U", path="src")).trees
+    assert not unstaged.temporary and unstaged.source == "files on disk"
+
+
+def test_gaffy_trees_no_code_cli(pkg):
     pkg.write("src/pkg/util.py", "def helper(x):\n    return x + 3\n")
-    pkg.write("src/pkg/app.py", FILES["src/pkg/app.py"].replace("return pc", "y = 2\n    return pc"))
     pkg.commit("c3")
-    import json
     res = compare(Options(path="src"))
-    assert len(res.gaffy.seeds) == 2
-    view = json.loads(res.gaffy.text)["view"]
-    assert view["between"] is True and view["pinPaths"] is True and view["arrange"] == "grow" and view["depth"] == 1000
-    assert "call paths between the 2 changed definitions, any number of calls" in res.markdown
-    wide = json.loads(compare(Options(path="src", graph_depth=3, between=False)).gaffy.text)["view"]
-    assert "between" not in wide and "pinPaths" not in wide and wide["depth"] == 3
+    assert res.trees.status == "no-cli"
+    assert "No call trees: VS Code command line `code` missing" in res.markdown
+    assert "https://github.com/xvdp/gaffy" in res.markdown
+    assert res.markdown.rstrip().endswith("Seeds: `src/pkg/util.py#helper`")
+    assert _left(pkg) == []
 
 
 def test_gaffy_seeds_every_parsed_language(pkg):
@@ -199,7 +248,7 @@ def test_gaffy_seeds_every_parsed_language(pkg):
     pkg.write("src/notes.md", "```python\ndef magoo():\n    return 1\n```\n")
     pkg.commit("c4")
     res = compare(Options(path="src"))
-    assert set(res.gaffy.seeds) == {"src/web/app.ts#Shoo", "src/web/app.ts#Shoo.run", "src/knn.cu#SimpleKNN.knn"}
+    assert set(res.trees.seeds) == {"src/web/app.ts#Shoo", "src/web/app.ts#Shoo.run", "src/knn.cu#SimpleKNN.knn"}
 
 
 def test_no_view_section_and_console(pkg, capsys, monkeypatch):
@@ -209,11 +258,11 @@ def test_no_view_section_and_console(pkg, capsys, monkeypatch):
     pkg.commit("c5")
     monkeypatch.chdir(pkg.root)
     res = compare(Options(path="src"))
-    assert res.gaffy is None and res.markdown.rstrip().endswith("functions or classes in parsed source files.")
+    assert res.trees is None and res.markdown.rstrip().endswith("functions or classes in parsed source files.")
     assert main(["-p", "src"]) == 0
-    assert "giddy: gaffy view: none" in capsys.readouterr().out
+    assert "giddy: call trees: none, no changed functions or classes" in capsys.readouterr().out
     pkg.write("src/pkg/util.py", "def helper(x):\n    return x + 5\n")
     pkg.commit("c6")
     assert main(["-p", "src"]) == 0
     out = capsys.readouterr().out
-    assert "giddy: gaffy view (1 seeds) -> " in out and ".baggy/gaffy/giddy_" in out and "not opened" in out
+    assert "giddy: call trees: none, VS Code command line `code` missing" in out

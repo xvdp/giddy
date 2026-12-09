@@ -19,15 +19,16 @@ examples:
   giddy a1b2c3d -e py,rs    commit a1b2c3d vs its parent, .py and .rs files
 
 reports in <repo root>/.baggy/giddy/ (or $GIDDY_DIR, or --out); indexed by commits.md.
-A "Call graph" section linked to gaffy view (VS Code extension, https://github.com/xvdp/gaffy), 
-<repo root>/.baggy/gaffy/giddy_<report>.gaffy, when extension found. 
+Call graph section: gaffy call trees (VS Code extension, https://github.com/xvdp/gaffy) of the new side.
+One tree per set of changed definitions joined by call paths, every caller drawn.
+Past commits and the staging area: temporary worktree in <repo root>/.baggy/worktrees/, own VS Code window.
 """
 from __future__ import annotations
 
 import argparse
 import sys
 
-from . import __version__
+from . import __version__, gaffyview
 from .core import Options, compare, nearest_changes, write
 from .git import GiddyError
 from .history import LIMIT
@@ -48,9 +49,9 @@ def parse_args(argv=None) -> argparse.Namespace:
     ap.add_argument("--stdout", action="store_true", help="print markdown only")
     ap.add_argument("-s", "--scripts", nargs="+", default=[], metavar="PATH",
                     help="search extra folders for code or .md with fenced code")
-    ap.add_argument("-n", "--no-call", action="store_true", help="omit gaffy call graph")
-    ap.add_argument("--graph-depth", type=int, default=0, metavar="N", help="gaffy: open call levels")
-    ap.add_argument("--no-between", action="store_true", help="gaffy: ignore between nodes")
+    ap.add_argument("-n", "--no-call", action="store_true", help="omit gaffy call trees")
+    ap.add_argument("--graph-depth", type=int, default=0, metavar="N", help="gaffy: caller levels, 0: every level")
+    ap.add_argument("--wait", type=float, default=300, metavar="S", help="gaffy: answer wait in seconds (default: 300)")
     ap.add_argument("-V", "--version", action="version", version=f"giddy {__version__}")
     args = ap.parse_args(argv)
     if len(args.points) > 2:
@@ -83,21 +84,14 @@ def _nearest(result) -> list[str]:
 
 
 def _graph(result) -> list[str]:
-    """gaffy view path."""
-    if result.gaffy is None:
-        if 'id="calls"' not in result.markdown:      # -n
-            return []
-        return ["giddy: Call graph not built"]
-    v = result.gaffy
-    if result.opened:
-        how = "graph built nad opened in VS Code"
-    elif v.installed is None:
-        how = "written, not opened: command no VS Code command line `code` ($GIDDY_CODE)"
-    elif not v.installed:
-        how = "written, not opened: gaffy extension not in VS Code"
-    else:
-        how = "written, not opened: `code -r` failed"
-    return [f"giddy: gaffy view ({len(v.seeds)} seeds) -> {v.path}", f"giddy: {how}"]
+    """Console lines for gaffy call trees."""
+    t = result.trees
+    if t is None:
+        return ["giddy: call trees: none, no changed functions or classes"] if 'id="calls"' in result.markdown else []
+    if t.status == "answered":
+        return [f"giddy: call trees: {len(t.trees)} of {len(t.seeds)} seeds, {t.source}, {t.seconds:.1f} s"]
+    why = gaffyview.REASON.get(t.status, t.status) + (f": {t.error}" if t.error else "")
+    return [f"giddy: call trees: none, {why}"]
 
 
 def main(argv=None) -> int:
@@ -108,7 +102,7 @@ def main(argv=None) -> int:
     opts = Options(new=points[0], old=points[1], path=args.path, exts=exts, code_only=not args.raw,
                    context=max(0, args.context), untracked=args.untracked, open_max=args.open, out=args.out,
                    calls=not args.no_call, scripts=tuple(args.scripts), graph_depth=args.graph_depth,
-                   between=not args.no_between)
+                   wait=max(0.0, args.wait))
     try:
         result = compare(opts)
         if args.stdout:
