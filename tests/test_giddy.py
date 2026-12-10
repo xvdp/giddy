@@ -290,3 +290,30 @@ def test_nearest_code_changes_when_empty(repo, capsys):
     assert main(["S", "-p", "pkg/sub"]) == 0                # staged docstring edit; 0004 skipped too
     out = capsys.readouterr().out.splitlines()
     assert out[1].startswith("giddy: last code change under 'pkg/sub': 0003 ")
+
+
+def test_submodule_pointer_change_noted(tmp_path, monkeypatch):
+    (tmp_path / "lib").mkdir()
+    (tmp_path / "app").mkdir()
+    lib = Git(tmp_path / "lib")
+    lib("init", "-q", "-b", "main")
+    lib.write("util.py", "def helper(x):\n    return x\n")
+    lib.commit("l0")
+    app = Git(tmp_path / "app")
+    app("init", "-q", "-b", "main")
+    app.write("main.py", "def run():\n    return 1\n")
+    app.commit("a0")
+    app("-c", "protocol.file.allow=always", "submodule", "add", "-q", str(lib.root), "lib")
+    app.commit("add lib")
+    sub = Git(app.root / "lib")
+    sub.write("util.py", "def helper(x):\n    return x + 1\n")
+    new = sub.commit("l1")
+    app.write("main.py", "def run():\n    return 2\n")
+    app.commit("bump lib")
+    monkeypatch.chdir(app.root)
+    res = compare(Options(calls=False))
+    assert [f.path for f in res.files] == ["main.py"]
+    assert res.meta["submodules"][0][0] == "lib" and res.meta["submodules"][0][2] == new
+    assert f"Submodules changed: `lib` `" in res.markdown and f"-> `{new[:7]}`" in res.markdown
+    inner = compare(Options(path="lib", calls=False))
+    assert inner.repo.root == app.root / "lib" and [f.path for f in inner.files] == ["util.py"]

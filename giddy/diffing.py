@@ -122,18 +122,33 @@ class FileChange:
         return sum(u.removed for u in self.units)
 
 
+def _sides(repo: Repo, new: Snapshot, old: Snapshot) -> list[str]:
+    """Returns git diff arguments selecting two snapshots."""
+    if new.kind == "worktree" and old.kind == "index":
+        return []
+    if new.kind == "worktree":
+        return [old.tree(repo)]
+    if new.kind == "index":
+        return ["--cached", old.tree(repo)]
+    return [old.tree(repo), new.commit]
+
+
+def submodule_changes(repo: Repo, new: Snapshot, old: Snapshot, pathspec: str) -> list[tuple[str, str, str]]:
+    """Returns (path, old commit, new commit) of submodule pointer changes (gitlink mode 160000)."""
+    args = ["diff", "--no-ext-diff", "--no-color", "--raw", "--abbrev=40", "-z", *_sides(repo, new, old)]
+    tokens = [os.fsdecode(t) for t in repo.git(*args, "--", pathspec).split(b"\x00") if t]
+    out = []
+    for head, path in zip(tokens[::2], tokens[1::2]):
+        modes_shas = head.lstrip(":").split()
+        if len(modes_shas) >= 4 and "160000" in modes_shas[:2]:
+            out.append((path, modes_shas[2], modes_shas[3]))
+    return out
+
+
 def changed_paths(repo: Repo, new: Snapshot, old: Snapshot, pathspec: str,
                   untracked: bool = False) -> list[tuple[str, str, str | None]]:
     """(status, path, old_path) from `git diff --name-status -M` between two snapshots."""
-    args = ["diff", "--no-ext-diff", "--no-color", "--name-status", "-M", "-z"]
-    if new.kind == "worktree" and old.kind == "index":
-        pass
-    elif new.kind == "worktree":
-        args.append(old.tree(repo))
-    elif new.kind == "index":
-        args += ["--cached", old.tree(repo)]
-    else:
-        args += [old.tree(repo), new.commit]
+    args = ["diff", "--no-ext-diff", "--no-color", "--name-status", "-M", "-z", *_sides(repo, new, old)]
     tokens = [os.fsdecode(t) for t in repo.git(*args, "--", pathspec).split(b"\x00") if t]
     out = []
     i = 0

@@ -117,7 +117,9 @@ def func():
 - Tree: set members in bold, every caller above them. Changed functions without callers: one line, no tree.
 - Layout: grouped by module or class within a page (100 columns); else ungrouped; else stacked (callers indented under each function, `↑` drawn above, `↻` call loop).
 - Snapshot: files on disk read in place (`U`, or a commit or staging area equal to them). Other commits and the staging area: temporary git worktree in `<repo root>/.baggy/worktrees/`, opened in a new VS Code window, removed after the answer. Trees locked to that commit.
-- Request: `<root>/.baggy/gaffy/requests/<id>.json`, answered by a VS Code window holding `<root>`. No answer within 3 s: giddy runs `code <root>`. Wait: `--wait` seconds.
+- Request: `<root>/.baggy/gaffy/requests/<id>.json`. Answer: a registered gaffy window holding `<root>` (gaffy 0.2.0 or later, registry in `<tmp>/gaffy-<user>/windows/`). If no window found in 10s: pops a temp VS Code window on `<root>`. Wait: `--wait` seconds.
+- Data folder: `<root>/.baggy/` for reports (`giddy/`), requests, answers and call cache (`gaffy/`). Report links: relative to the report folder.
+- Submodules: pointer changes listed in the report header. Submodule code: giddy run inside the submodule. Past-commit worktrees: submodule folders empty.
 
 Stacked tree:
 

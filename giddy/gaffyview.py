@@ -4,17 +4,22 @@ gaffy (VS Code extension, https://github.com/xvdp/gaffy) answers request `<root>
 Answer: one call tree per component of seeds joined by call paths. Tree content: component seeds and every caller.
 Snapshot: new side of the comparison. Root for files on disk: repository folder.
 Root for a past commit or the staging area: temporary git worktree in `<repo>/.baggy/worktrees/`.
-Worktree window: new VS Code window, closed after the answer. Worktree removal: after the answer.
+Data folder: `<root>/.baggy/` for giddy reports and gaffy requests, answers and call cache.
+Window choice: registered gaffy window holding root (gaffy presence.ts), else new VS Code window on root.
+New window: closed after the answer. Worktree removal: after the answer.
 Report: embedded tree markdown. Request and answer files: deleted after embedding.
 """
 from __future__ import annotations
 
+import getpass
 import json
 import os
 import re
 import shutil
 import subprocess
+import stat
 import sys
+import tempfile
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -29,8 +34,9 @@ ENV_CODE = "GIDDY_CODE"         # VS Code command line, default `code`
 REQUESTS = Path(".baggy") / "gaffy" / "requests"
 WORKTREES = Path(".baggy") / "worktrees"
 PAGE = 100                      # page columns: gaffy draws wider grouped trees ungrouped
-CLAIM_S = 3.0                   # claim wait of an open VS Code window
-OPEN_S = 90.0                   # claim wait of a new VS Code window
+CLAIM_S = 10.0                  # claim wait of a registered VS Code window
+OPEN_S = 60.0                   # claim wait of a new VS Code window
+REGISTRY_S = 60.0               # age of live registry entries (gaffy refresh: 20 s)
 WAIT_S = 300.0                  # answer wait
 POLL_S = 0.2
 STALE_S = 3600.0                # age of request files removed as stale
@@ -146,12 +152,12 @@ def _stale(folder: Path) -> None:
 
 
 def request(root: Path, rid: str, seeds_: list[str], depth: int, links: Path, link_root: Path, title: str,
-            exact: bool) -> Path:
-    """Returns path of written request file."""
+            new_window: bool, cache: bool) -> Path:
+    """Returns path of written request file. `new_window`: claim and close by a window on root only."""
     folder = root / REQUESTS
     folder.mkdir(parents=True, exist_ok=True)
     _stale(folder)
-    doc = {"gaffy": 1, "root": str(root), "exact": exact, "close": exact,
+    doc = {"gaffy": 1, "root": str(root), "exact": new_window, "close": new_window, "cache": cache,
            "trees": {"seeds": seeds_, "depth": depth, "width": PAGE, "links": str(links), "linkRoot": str(link_root),
                      "title": title}}
     path = folder / f"{rid}.json"
@@ -161,25 +167,82 @@ def request(root: Path, rid: str, seeds_: list[str], depth: int, links: Path, li
     return path
 
 
-def _launch(exe: str, root: Path, new_window: bool) -> bool:
+def registry_dir() -> Path:
+    """Returns gaffy window registry folder (gaffy presence.ts)."""
+    return Path(tempfile.gettempdir()) / f"gaffy-{getpass.getuser()}" / "windows"
+
+
+def windows() -> list[dict]:
+    """Returns live registry entries: refreshed within REGISTRY_S, running process, folder owned by the user."""
+    d = registry_dir()
     try:
-        subprocess.Popen([exe, *(["-n"] if new_window else []), str(root)],
-                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        st = d.lstat()
+    except OSError:
+        return []
+    if not stat.S_ISDIR(st.st_mode) or (hasattr(os, "getuid") and st.st_uid != os.getuid()):
+        return []
+    now = time.time() * 1000
+    out = []
+    for p in d.glob("*.json"):
+        try:
+            e = json.loads(p.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        pid, at = e.get("pid"), e.get("at")
+        if not isinstance(pid, int) or not isinstance(at, (int, float)) or now - at > REGISTRY_S * 1000:
+            continue
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            continue
+        except OSError:
+            pass
+        out.append(e)
+    return out
+
+
+def held(root: Path) -> bool:
+    """True for root inside a workspace folder of a registered gaffy window."""
+    r = root.resolve()
+    for e in windows():
+        for f in e.get("folders", []):
+            p = Path(str(f)).resolve()
+            if r == p or p in r.parents:
+                return True
+    return False
+
+
+def _launch(exe: str, root: Path) -> bool:
+    try:
+        subprocess.Popen([exe, "-n", str(root)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     except OSError:
         return False
     return True
 
 
+def _reclaim(req: Path) -> bool:
+    """Rewrites an unclaimed request for a new window on root. False when a window claimed the request meanwhile."""
+    taken = req.with_name(f"{req.stem}.take")
+    try:
+        req.rename(taken)
+    except OSError:
+        return False
+    doc = json.loads(taken.read_text(encoding="utf-8"))
+    doc["exact"] = doc["close"] = True
+    taken.write_text(json.dumps(doc, indent=1) + "\n", encoding="utf-8")
+    taken.replace(req)
+    return True
+
+
 def answer(req: Path, root: Path, new_window: bool, wait: float) -> tuple[str, dict | None]:
-    """Returns status and manifest of gaffy answer. Opens VS Code on root for an unclaimed request."""
+    """Returns status and manifest of gaffy answer. Opens a new VS Code window on root for an unclaimed request.
+    `new_window`: no registered window holds root."""
     rid = req.stem
     claimed = req.with_name(f"{rid}.claimed")
     manifest = req.with_name(f"{rid}.out") / "trees.json"
     start = time.monotonic()
-    claim_by = start + CLAIM_S
+    claim_by = start if new_window else start + CLAIM_S
     launched = False
-    if new_window:
-        claim_by = start      # no window holds a new worktree
     print(f"giddy: gaffy call trees: waiting for VS Code, at most {wait:.0f} s", file=sys.stderr)
     while True:
         if manifest.exists():
@@ -192,13 +255,13 @@ def answer(req: Path, root: Path, new_window: bool, wait: float) -> tuple[str, d
             return "timeout", None
         if req.exists() and not claimed.exists() and now >= claim_by:
             if launched:
-                return "unclaimed", None
+                return ("not-installed" if installed() is False else "unclaimed"), None
             exe = code_cli()
             if not exe:
                 return "no-cli", None
-            if installed() is False:
-                return "not-installed", None
-            if not _launch(exe, root, new_window):
+            if not new_window and not _reclaim(req):
+                continue        # claimed meanwhile
+            if not _launch(exe, root):
                 return "no-cli", None
             launched = True
             claim_by = time.monotonic() + OPEN_S
@@ -207,7 +270,7 @@ def answer(req: Path, root: Path, new_window: bool, wait: float) -> tuple[str, d
 
 def _clear(req: Path) -> None:
     rid = req.stem
-    for p in (req, req.with_name(f"{rid}.claimed"), req.with_name(f"{rid}.tmp")):
+    for p in (req, req.with_name(f"{rid}.claimed"), req.with_name(f"{rid}.tmp"), req.with_name(f"{rid}.take")):
         p.unlink(missing_ok=True)
     shutil.rmtree(req.with_name(f"{rid}.out"), ignore_errors=True)
 
@@ -225,8 +288,9 @@ def build(repo: Repo, snap: Snapshot, meta: dict, files, outdir: Path, depth: in
     req = None
     try:
         title = f"giddy {meta['new']['label']} <- {meta['old']['label']}"
-        req = request(root, rid, s, depth, outdir, repo.root, title, temporary)
-        t.status, m = answer(req, root, temporary, wait)
+        new_window = temporary or not held(root)
+        req = request(root, rid, s, depth, outdir, repo.root, title, new_window, cache=not temporary)
+        t.status, m = answer(req, root, new_window, wait)
         if m and m.get("error"):
             t.status, t.error = "error", str(m["error"])
         elif m:

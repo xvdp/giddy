@@ -136,41 +136,29 @@ def test_recursion_first_and_external_indent():
                     "        └── ext/s.outer()"]
 
 
-FAKE_GAFFY = """\
+FAKE_CODE = """\
 #!{python}
-import json, pathlib, sys
-args = sys.argv[1:]
-if args == ["--list-extensions"]:
-    print("xvdp.gaffy")
-    sys.exit(0)
-with open({log!r}, "a") as f:
-    f.write(" ".join(args) + "\\n")
-root = pathlib.Path(args[-1])
-for req in sorted((root / ".baggy/gaffy/requests").glob("*.json")):
-    doc = json.loads(req.read_text())
-    req.rename(req.with_name(req.stem + ".claimed"))
-    out = req.with_name(req.stem + ".out")
-    out.mkdir()
-    trees = []
-    for i, seed in enumerate(doc["trees"]["seeds"], 1):
-        text = (root / seed.split("#")[0]).read_text()
-        (out / f"tree-{{i}}.md").write_text("<pre>\\n" + seed + "\\n" + text + "</pre>\\n")
-        trees.append({{"seeds": [seed], "names": [seed.split("#")[1]], "functions": 2, "layout": "stacked" if i == 1 else "grouped",
-                      "width": 10, "height": 2, "md": f"tree-{{i}}.md"}})
-    (out / "trees.json").write_text(json.dumps({{"gaffy": 1, "trees": trees, "missing": ["x.py#gone"],
-                                                "unresolved": 0, "capped": 0}}))
+import sys
+sys.path.insert(0, {tests!r})
+from fake_gaffy import main
+main({log!r})
 """
 
 
 @pytest.fixture
 def gaffy(tmp_path, monkeypatch):
-    """Fake VS Code command line: answers requests like gaffy; logs its arguments."""
+    """Fake VS Code command line: answers requests like gaffy; logs its arguments. Empty window registry."""
     import sys
+    from pathlib import Path
+    from giddy import gaffyview
     log = tmp_path.parent / f"{tmp_path.name}-code.log"
     fake = tmp_path.parent / f"{tmp_path.name}-code"
-    fake.write_text(FAKE_GAFFY.format(python=sys.executable, log=str(log)))
+    fake.write_text(FAKE_CODE.format(python=sys.executable, tests=str(Path(__file__).parent), log=str(log)))
     fake.chmod(0o755)
     monkeypatch.setenv("GIDDY_CODE", str(fake))
+    registry = tmp_path.parent / f"{tmp_path.name}-registry"
+    registry.mkdir()
+    monkeypatch.setattr(gaffyview, "registry_dir", lambda: registry)
     return log
 
 
@@ -193,7 +181,8 @@ def test_gaffy_trees_section(pkg, gaffy):
     assert "### 1. `helper`" in md and "<pre>\nsrc/pkg/util.py#helper\ndef helper(x):\n    return x + 1\n</pre>" in md
     assert "Seeds unknown to the language server: `x.py#gone`" in md
     assert "2 functions, stacked: drawing wider than a page." in md
-    assert gaffy.read_text().split() == [str(pkg.root)]       # no window claimed: VS Code opened on the repository
+    # no registered window: new VS Code window on the repository, closed after the answer, call cache on
+    assert gaffy.read_text().splitlines() == [f"-n {pkg.root}", "answer exact=True close=True cache=True"]
     assert _left(pkg) == []
     write(res)
     assert not list((pkg.root / ".baggy").rglob("*.gaffy"))
@@ -208,9 +197,54 @@ def test_gaffy_trees_past_commit(pkg, gaffy):
     t = res.trees
     assert t.status == "answered" and t.temporary and t.source.startswith("commit `")
     assert "return x + 1" in res.markdown and "return x + 2" not in res.markdown
-    args = gaffy.read_text().split()
-    assert args[0] == "-n" and "/.baggy/worktrees/" in args[1]
+    args = gaffy.read_text().splitlines()
+    assert args[0].startswith("-n ") and "/.baggy/worktrees/" in args[0]
+    assert args[1] == "answer exact=True close=True cache=False"
     assert _left(pkg) == [] and len(pkg("worktree", "list").splitlines()) == 1
+
+
+def _register(gaffy, folders):
+    """Registry entry of a live window (this process) holding folders."""
+    import json, os, time
+    from giddy import gaffyview
+    d = gaffyview.registry_dir()
+    (d / f"{os.getpid()}.json").write_text(json.dumps({"gaffy": 1, "pid": os.getpid(), "folders": [str(f) for f in folders],
+                                                       "at": time.time() * 1000}))
+
+
+def test_gaffy_trees_registered_window(pkg, gaffy):
+    import threading
+    from fake_gaffy import answer_all
+    pkg.write("src/pkg/util.py", "def helper(x):\n    return x + 4\n")
+    pkg.commit("c4")
+    _register(gaffy, [pkg.root.parent])         # window on a folder holding the repository
+    stop = threading.Event()
+
+    def window():
+        while not stop.is_set() and not answer_all(pkg.root, str(gaffy)):
+            stop.wait(0.05)
+    th = threading.Thread(target=window)
+    th.start()
+    try:
+        res = compare(Options(path="src"))
+    finally:
+        stop.set()
+        th.join()
+    assert res.trees.status == "answered" and "return x + 4" in res.markdown
+    assert gaffy.read_text().splitlines() == ["answer exact=False close=False cache=True"]     # no new window
+    assert _left(pkg) == []
+
+
+def test_gaffy_trees_registered_window_silent(pkg, gaffy, monkeypatch):
+    from giddy import gaffyview
+    monkeypatch.setattr(gaffyview, "CLAIM_S", 0.2)
+    pkg.write("src/pkg/util.py", "def helper(x):\n    return x + 6\n")
+    pkg.commit("c6")
+    _register(gaffy, [pkg.root])                # registered window without an answer (busy, older gaffy)
+    res = compare(Options(path="src"))
+    assert res.trees.status == "answered"
+    assert gaffy.read_text().splitlines() == [f"-n {pkg.root}", "answer exact=True close=True cache=True"]
+    assert _left(pkg) == []
 
 
 def test_gaffy_trees_staged(pkg, gaffy):

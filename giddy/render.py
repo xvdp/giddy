@@ -173,6 +173,9 @@ def render(meta: dict, files: list[FileChange], skipped: list[str], root: Path, 
         out.append(f"| {i} | [{_cell(fc.path)}](#f{i}) | {fc.status}{note} | {len(fc.units)} | {fc.added} | {fc.removed} |")
     if skipped:
         out += ["", "No code change: " + ", ".join(f"`{p}`" for p in skipped)]
+    if meta.get("submodules"):
+        subs = ", ".join(f"`{p}` `{a[:7]}` -> `{b[:7]}`" for p, a, b in meta["submodules"])
+        out += ["", f"Submodules changed: {subs}. Submodule code: giddy run inside each submodule."]
     if calls:
         out += ["", "[Call graph](#calls)"]
     out.append("")

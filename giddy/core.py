@@ -8,7 +8,7 @@ from pathlib import Path
 from . import __version__
 from . import gaffyview
 from .callgraph import report_section  # noqa: F401  giddy's own call trees, replaced by gaffyview in compare()
-from .diffing import FileChange, changed_paths, compare_file, is_reported, matches_ext
+from .diffing import FileChange, changed_paths, compare_file, is_reported, matches_ext, submodule_changes
 from .git import GiddyError, Repo
 from .index import report_name, write_index
 from .render import render
@@ -88,7 +88,8 @@ def compare(opts: Options) -> Result:
 
     meta = {"giddy": __version__, "branch": repo.branch or "HEAD", "new": describe(repo, new),
             "old": describe(repo, old), "path": pathspec, "exts": list(exts) if exts else None,
-            "code_only": opts.code_only}
+            "code_only": opts.code_only,
+            "submodules": [list(x) for x in submodule_changes(repo, new, old, pathspec)]}
     outdir, explicit = output_target(repo, opts.out)
     report = outdir / (explicit or report_name(meta))
     calls = ""
