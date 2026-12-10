@@ -18,17 +18,14 @@ examples:
   giddy U 0042 -p src/ops   working tree vs commit 42, files under src/ops
   giddy a1b2c3d -e py,rs    commit a1b2c3d vs its parent, .py and .rs files
 
-reports in <repo root>/.baggy/giddy/ (or $GIDDY_DIR, or --out); indexed by commits.md.
-Call graph section: gaffy call trees (VS Code extension, https://github.com/xvdp/gaffy) of the new side.
-One tree per set of changed definitions joined by call paths, every caller drawn.
-Past commits and the staging area: temporary worktree in <repo root>/.baggy/worktrees/, own VS Code window.
+reports in <repo root>/.giddy/ (or $GIDDY_DIR, or --out); indexed by commits.md.
 """
 from __future__ import annotations
 
 import argparse
 import sys
 
-from . import __version__, gaffyview
+from . import __version__
 from .core import Options, compare, nearest_changes, write
 from .git import GiddyError
 from .history import LIMIT
@@ -49,9 +46,6 @@ def parse_args(argv=None) -> argparse.Namespace:
     ap.add_argument("--stdout", action="store_true", help="print markdown only")
     ap.add_argument("-s", "--scripts", nargs="+", default=[], metavar="PATH",
                     help="search extra folders for code or .md with fenced code")
-    ap.add_argument("-n", "--no-call", action="store_true", help="omit gaffy call trees")
-    ap.add_argument("--graph-depth", type=int, default=0, metavar="N", help="gaffy: caller levels, 0: every level")
-    ap.add_argument("--wait", type=float, default=300, metavar="S", help="gaffy: answer wait in seconds (default: 300)")
     ap.add_argument("-V", "--version", action="version", version=f"giddy {__version__}")
     args = ap.parse_args(argv)
     if len(args.points) > 2:
@@ -83,17 +77,6 @@ def _nearest(result) -> list[str]:
     return lines
 
 
-def _graph(result) -> list[str]:
-    """Console lines for gaffy call trees."""
-    t = result.trees
-    if t is None:
-        return ["giddy: call trees: none, no changed functions or classes"] if 'id="calls"' in result.markdown else []
-    if t.status == "answered":
-        return [f"giddy: call trees: {len(t.trees)} of {len(t.seeds)} seeds, {t.source}, {t.seconds:.1f} s"]
-    why = gaffyview.REASON.get(t.status, t.status) + (f": {t.error}" if t.error else "")
-    return [f"giddy: call trees: none, {why}"]
-
-
 def main(argv=None) -> int:
     args = parse_args(argv)
     exts = None if args.ext.strip().lower() in ("all", "*", "") else \
@@ -101,8 +84,7 @@ def main(argv=None) -> int:
     points = args.points + [None] * (2 - len(args.points))
     opts = Options(new=points[0], old=points[1], path=args.path, exts=exts, code_only=not args.raw,
                    context=max(0, args.context), untracked=args.untracked, open_max=args.open, out=args.out,
-                   calls=not args.no_call, scripts=tuple(args.scripts), graph_depth=args.graph_depth,
-                   wait=max(0.0, args.wait))
+                   scripts=tuple(args.scripts))
     try:
         result = compare(opts)
         if args.stdout:
@@ -118,8 +100,6 @@ def main(argv=None) -> int:
             return 0
         write(result)
         print(f"giddy: {new} <- {old}: {n} file(s) -> {result.report}")
-        for line in _graph(result):
-            print(line)
         return 0
     except GiddyError as err:
         print(f"giddy: {err}", file=sys.stderr)

@@ -216,18 +216,18 @@ def test_rename_delete_and_syntax_error(repo):
 
 # -- output -----------------------------------------------------------------------------------------
 def test_report_name_markdown_and_index(repo):
-    res = write(compare(Options(exts=("py",), calls=False)))
-    assert res.report == repo.root / ".baggy" / "giddy" / "main_0003_0002_py.md"
+    res = write(compare(Options(exts=("py",))))
+    assert res.report == repo.root / ".giddy" / "main_0003_0002_py.md"
     md = res.report.read_text()
     assert read_meta(res.report)["new"]["index"] == 3
     assert md.count("<details open>") == 3 and md.count("<details>") == 1    # file fold + 2 units, new file
     assert "<summary><i>MOD</i> <b>module</b>, <b>B.run()</b></summary>" in md or "<i>MOD</i> <b>B.run()</b>" in md
     assert "```diff\n@@ -25,4 +25,4 @@ B.run()\n     def run(self, a):" in md
     assert "```python\ndef d():\n    return 0\n```" in md
-    closed = compare(Options(exts=("py",), open_max=0, calls=False)).markdown
+    closed = compare(Options(exts=("py",), open_max=0)).markdown
     assert closed.count("<details open>") == 1 and "<pre>-        return inner(a) + 1" not in closed
     assert "<pre>-            return z * 2\n+            return z * 3</pre>" in closed
-    assert "](../../pkg/mod.py#L" in md and '](#f1)' in md
+    assert "](../pkg/mod.py#L" in md and '](#f1)' in md
 
     repo.write("pkg/sub/deep.py", "def d():\n    return 5\n")
     repo("add", "-A")
@@ -235,7 +235,7 @@ def test_report_name_markdown_and_index(repo):
     staged = write(compare(Options(new="S", exts=("py",))))
     assert staged.report.name == "_main_S_0003_pkg-sub_py.md"
 
-    index = (repo.root / ".baggy" / "giddy" / "commits.md").read_text()
+    index = (repo.root / ".giddy" / "commits.md").read_text()
     row = next(l for l in index.splitlines() if l.startswith("| 0003_"))
     assert "main_0003_0002_py.md" in row and "_main_S_0003_pkg-sub_py.md" in row
     assert sum(l.startswith("| 000") for l in index.splitlines()) == 4
@@ -243,7 +243,7 @@ def test_report_name_markdown_and_index(repo):
 
 def test_cli(repo, capsys):
     assert main(["-1", "HEAD", "-e", "py,rs"]) == 0
-    assert (repo.root / ".baggy" / "giddy" / "main_0003_0002_py-rs.md").is_file()
+    assert (repo.root / ".giddy" / "main_0003_0002_py-rs.md").is_file()
     assert main(["2"]) == 0 and "no code changes" in capsys.readouterr().out
     assert main(["bogus"]) == 2
     assert main(["1", "--stdout"]) == 0 and capsys.readouterr().out.startswith("<!-- giddy ")
@@ -311,9 +311,9 @@ def test_submodule_pointer_change_noted(tmp_path, monkeypatch):
     app.write("main.py", "def run():\n    return 2\n")
     app.commit("bump lib")
     monkeypatch.chdir(app.root)
-    res = compare(Options(calls=False))
+    res = compare(Options())
     assert [f.path for f in res.files] == ["main.py"]
     assert res.meta["submodules"][0][0] == "lib" and res.meta["submodules"][0][2] == new
     assert f"Submodules changed: `lib` `" in res.markdown and f"-> `{new[:7]}`" in res.markdown
-    inner = compare(Options(path="lib", calls=False))
+    inner = compare(Options(path="lib"))
     assert inner.repo.root == app.root / "lib" and [f.path for f in inner.files] == ["util.py"]

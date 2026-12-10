@@ -6,8 +6,6 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import __version__
-from . import gaffyview
-from .callgraph import report_section  # noqa: F401  giddy's own call trees, replaced by gaffyview in compare()
 from .diffing import FileChange, changed_paths, compare_file, is_reported, matches_ext, submodule_changes
 from .git import GiddyError, Repo
 from .index import report_name, write_index
@@ -16,7 +14,7 @@ from .history import last_change, next_change
 from .snapshots import Snapshot, describe, resolve_pair
 
 ENV_OUT = "GIDDY_DIR"
-DEFAULT_DIR = ".baggy/giddy"      # shared with gaffy: <repo>/.baggy/gaffy/
+DEFAULT_DIR = ".giddy"            # under the git root
 
 
 @dataclass
@@ -29,10 +27,7 @@ class Options:
     context: int = 3
     untracked: bool = False
     open_max: int = 40                  # folds with sections exceeding
-    out: str | None = None              # output directory or .md file; None => $GIDDY_DIR or <root>/.baggy/giddy
-    calls: bool = True                  # append the call graph section
-    graph_depth: int = 0                # gaffy caller levels; 0: every level
-    wait: float = gaffyview.WAIT_S      # seconds for gaffy call trees
+    out: str | None = None              # output directory or .md file; None => $GIDDY_DIR or <root>/.giddy
     scripts: tuple[str, ...] = ()       # extra caller folders: .py files, ```python fences in .md files
 
 
@@ -45,7 +40,6 @@ class Result:
     repo: Repo | None = None
     report: Path | None = None
     index: Path | None = None
-    trees: gaffyview.Trees | None = None        # gaffy call trees
 
 
 def _pathspec(repo: Repo, path: str) -> str:
@@ -92,14 +86,8 @@ def compare(opts: Options) -> Result:
             "submodules": [list(x) for x in submodule_changes(repo, new, old, pathspec)]}
     outdir, explicit = output_target(repo, opts.out)
     report = outdir / (explicit or report_name(meta))
-    calls = ""
-    trees = None
-    if opts.calls and files:
-        # giddy's call trees (callgraph.report_section) replaced by gaffy call trees
-        trees = gaffyview.build(repo, new, meta, files, outdir, max(0, opts.graph_depth), opts.wait)
-        calls = gaffyview.section(trees)
-    md = render(meta, files, skipped, repo.root, outdir, opts.open_max, calls)
-    return Result(md, meta, files, skipped, repo, report, trees=trees)
+    md = render(meta, files, skipped, repo.root, outdir, opts.open_max)
+    return Result(md, meta, files, skipped, repo, report)
 
 
 def nearest_changes(result: Result) -> dict[str, tuple[Snapshot | None, bool]]:

@@ -17,7 +17,7 @@ Requires Python >= 3.9 and git. Python parsed by running interpreter: newer synt
 
 ```bash
 giddy   # Defaults: diff HEAD vs its parent, all files, under '.' cwd, write to:
-        # git_root/.baggy/giddy/`<branch>_<commitindex>_<previndex>_<folder>_<filters>.md`
+        # git_root/.giddy/`<branch>_<commitindex>_<previndex>_<folder>_<filters>.md`
 giddy -10 HEAD  # 2 entries: HEAD vs 10 commits back
         # -<int> | ~<int>   Nth ancestor
 giddy S # one commit entry for (S | U) compares to HEAD
@@ -41,16 +41,12 @@ giddy a1b2c3 -e py,rs   # commit a1b2c3 vs parent, .py and .rs files
 giddy 1 --stdout    # commit 1 vs commit 0
                     # --stdout  # print only
 giddy -o `<path>.md`
-        # -o | --out    overrides default dir [git root/.baggy/giddy/] and .md file
+        # -o | --out    overrides default dir [git root/.giddy/] and .md file
 giddy -C 5          # show 5 context lines on non-Python files (default: 3)
         # -C | --context
 giddy --open 10     # fold output on functions > 10 lines (default: 40)
 
-# Call trees (gaffy, VS Code extension), any commit
-giddy -n                     # omit the call trees section
-        # -n | --no-call
-giddy --graph-depth 3        # 3 caller levels (default 0: every level up to gaffy.maxNodes)
-giddy --wait 600             # gaffy answer wait in seconds (default: 300)
+# Call trees
 giddy 0214 -s scripts docs   # own call trees (callgraph.py; not part of current report)
         # -s | --scripts        nargs+
 ```
@@ -69,10 +65,10 @@ hash, partial hash, branch, tag, HEAD~<int> # processed with git rev-parse
 
 ## Outputs
 
-Default output_dir: `<git project root>/.baggy/giddy/`. Can be overridden `-o <path>/<name>`
+Default output_dir: `<git project root>/.giddy/`. Can be overridden `-o <path>/<name>`
 
 <samp>
-Writes 2 documents per call (1. commit table update, 2. filtered git diff with call trees).
+Writes 2 documents per call (1. commit table update, 2. filtered git diff).
 
 
 ### 1. commit table
@@ -109,29 +105,9 @@ def func():
 </details>
 
 
+Submodules: pointer changes listed in the report header. Submodule code: giddy run inside the submodule.
+
 ### 2.1 call graph
-
-"Call graph" section: gaffy call trees (VS Code extension, https://github.com/xvdp/gaffy) of the newer side of the comparison, embedded as `<pre>` blocks. No `.gaffy` files.
-
-- Sets: changed functions and classes joined by call paths. A changed function without a call path to another one forms a set of one. Shared callers join nothing.
-- Tree: set members in bold, every caller above them. Changed functions without callers: one line, no tree.
-- Layout: grouped by module or class within a page (100 columns); else ungrouped; else stacked (callers indented under each function, `↑` drawn above, `↻` call loop).
-- Snapshot: files on disk read in place (`U`, or a commit or staging area equal to them). Other commits and the staging area: temporary git worktree in `<repo root>/.baggy/worktrees/`, opened in a new VS Code window, removed after the answer. Trees locked to that commit.
-- Request: `<root>/.baggy/gaffy/requests/<id>.json`. Answer: a registered gaffy window holding `<root>` (gaffy 0.2.0 or later, registry in `<tmp>/gaffy-<user>/windows/`). If no window found in 10s: pops a temp VS Code window on `<root>`. Wait: `--wait` seconds.
-- Data folder: `<root>/.baggy/` for reports (`giddy/`), requests, answers and call cache (`gaffy/`). Report links: relative to the report folder.
-- Submodules: pointer changes listed in the report header. Submodule code: giddy run inside the submodule. Past-commit worktrees: submodule folders empty.
-
-Stacked tree:
-
-<pre>
-<b>foo.plenoptic_goo.do()</b>
-├── <b>foo.plenoptic_goo.doobie()</b>
-│   └── <b>foo.plenoptic_goo.scoobie()</b>
-│       ├── aloo.gobi.patata()
-│       └── tests/test_goo.test_scoobie()
-└── hula.baloo.Baloo.treatments()
-    └── <b>foo.plenoptic_goo.scoobie()</b> ↑
-</pre>
 
 giddy's own call trees (`giddy/callgraph.py`, `call_stack()` below) stay available; `compare()` no longer appends them. Their earlier report form:
 
