@@ -1,8 +1,7 @@
-*.egg-info/
-build/
-__pycache__/
+*.egg-info/**
+build/**
+**/__pycache__/**
 version.py
-.vscode/
-.baggy/
-.gaffy/
-.giddy/
+.vscode/**
+.kolgraf/**
+.giddy/**
